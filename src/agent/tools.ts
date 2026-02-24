@@ -76,19 +76,19 @@ export function createToolExecutors(
       for (const source of targetSources) {
         try {
           const items = await source.fetch(args.maxItems || 30);
-          // 去重：跳过已存在的
+          // 保存新条目到 DB（去重写入）
           const newItems = items.filter((item) => !db.hasNewsItem(item.id));
-          allItems.push(...newItems);
+          if (newItems.length > 0) {
+            db.saveNewsItems(newItems);
+          }
+          // 所有抓取到的条目都返回给 LLM 处理
+          allItems.push(...items);
           console.log(
-            `[${source.name}] Fetched ${items.length} items, ${newItems.length} new`
+            `[${source.name}] Fetched ${items.length} items, ${newItems.length} new to DB`
           );
         } catch (err) {
           console.error(`[${source.name}] Fetch failed:`, err);
         }
-      }
-
-      if (allItems.length > 0) {
-        db.saveNewsItems(allItems);
       }
 
       return JSON.stringify(

@@ -57,10 +57,16 @@ export class NewsAgent {
     ];
   }
 
+  private getApiKey(): string | undefined {
+    const { defaultProvider, providers } = this.config.ai;
+    return providers[defaultProvider]?.apiKey || undefined;
+  }
+
   async runDigest(): Promise<DigestResult> {
     const model = this.getModel();
     const tools = this.getTools();
     const { preferences } = this.config;
+    const apiKey = this.getApiKey();
 
     const context: Context = {
       systemPrompt: NEWS_AGENT_SYSTEM_PROMPT,
@@ -82,10 +88,12 @@ export class NewsAgent {
 
     context.messages.push({ role: "user", content: userPrompt, timestamp: Date.now() });
 
+    const streamOpts = apiKey ? { apiKey } : {};
+
     // Agent 循环 - 执行工具调用直到完成
     let maxTurns = 10;
     while (maxTurns-- > 0) {
-      const s = stream(model, context);
+      const s = stream(model, context, streamOpts);
       const toolCalls: any[] = [];
 
       for await (const event of s) {
@@ -94,6 +102,9 @@ export class NewsAgent {
         }
         if (event.type === "toolcall_end") {
           toolCalls.push(event.toolCall);
+        }
+        if (event.type === "error") {
+          console.error("\n[Agent] LLM error:", event.error.errorMessage || event.reason);
         }
       }
 

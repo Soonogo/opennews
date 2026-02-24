@@ -60,7 +60,14 @@ export interface AppConfig {
 function resolveEnvValue(value: string): string {
   if (value.startsWith("env:")) {
     const envKey = value.slice(4);
-    return process.env[envKey] || "";
+    // env:VAR_NAME 格式 → 从环境变量读取
+    // 如果 envKey 看起来像环境变量名 (大写+下划线)，从 env 读取
+    // 否则当作直接值 (用户可能误加了 env: 前缀)
+    if (/^[A-Z][A-Z0-9_]*$/.test(envKey)) {
+      return process.env[envKey] || "";
+    }
+    // 不是环境变量名模式，当作直接值返回
+    return envKey;
   }
   return value;
 }
