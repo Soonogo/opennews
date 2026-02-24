@@ -1,12 +1,15 @@
 // OpenNews - SQLite 存储层
 
 import { Database } from "bun:sqlite";
+import { mkdirSync } from "node:fs";
+import { dirname } from "node:path";
 import type { NewsItem, ProcessedNews, DigestResult } from "../sources/types.ts";
 
 export class NewsDB {
   private db: Database;
 
   constructor(dbPath = "data/opennews.db") {
+    mkdirSync(dirname(dbPath), { recursive: true });
     this.db = new Database(dbPath, { create: true });
     this.db.exec("PRAGMA journal_mode = WAL");
     this.init();

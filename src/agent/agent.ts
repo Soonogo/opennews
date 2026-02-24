@@ -1,6 +1,6 @@
 // OpenNews - 新闻 Agent 核心
 
-import { getModel, stream, type Tool, type Context } from "@mariozechner/pi-ai";
+import { getModel, stream, type Tool, type Context, type Model } from "@mariozechner/pi-ai";
 import { NEWS_AGENT_SYSTEM_PROMPT } from "./prompts.ts";
 import {
   FetchNewsParams,
@@ -27,8 +27,27 @@ export class NewsAgent {
     this.toolExecutors = createToolExecutors(sources, db);
   }
 
-  private getModel() {
-    const { defaultProvider, defaultModel } = this.config.ai;
+  private getModel(): Model<any> {
+    const { defaultProvider, defaultModel, providers } = this.config.ai;
+    const providerConf = providers[defaultProvider];
+
+    // 自定义 OpenAI 兼容端点：手动构造 Model
+    if (providerConf?.baseUrl) {
+      return {
+        id: defaultModel,
+        name: defaultModel,
+        api: "openai-completions",
+        provider: defaultProvider,
+        baseUrl: providerConf.baseUrl,
+        reasoning: false,
+        input: ["text"],
+        cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+        contextWindow: 128000,
+        maxTokens: 16384,
+      } as Model<"openai-completions">;
+    }
+
+    // 已注册的 provider：从 pi-ai 注册表查找
     return getModel(defaultProvider as any, defaultModel);
   }
 
@@ -154,29 +173,90 @@ export class NewsAgent {
               .join("")
           : "";
 
-    // 尝试从 LLM 输出中提取 JSON
-    const jsonMatch = content.match(/\[[\s\S]*\]/);
     let items: ProcessedNews[] = [];
 
-    if (jsonMatch) {
-      try {
-        const parsed = JSON.parse(jsonMatch[0]);
-        items = parsed.map((item: any) => ({
-          id: item.id || `gen-${Date.now()}`,
-          title: item.title || "",
-          url: item.url || "",
-          source: item.source || "unknown",
-          publishedAt: item.publishedAt
-            ? new Date(item.publishedAt)
-            : new Date(),
-          fetchedAt: new Date(),
-          summary: item.summary || "",
-          categories: item.categories || [],
-          relevanceScore: item.relevanceScore || item.score || 50,
-        }));
-      } catch {
-        console.error("Failed to parse digest result JSON");
+    // 去掉 markdown 代码块标记
+    const cleaned = content
+      .replace(/```json\s*/gi, "")
+      .replace(/```\s*/g, "")
+      .trim();
+
+    // 尝试多种 JSON 提取策略
+    let parsed: any[] | null = null;
+
+    // 策略1: 整体是 JSON 对象，包含数组属性
+    try {
+      const obj = JSON.parse(cleaned);
+      if (Array.isArray(obj)) {
+        parsed = obj;
+      } else if (typeof obj === "object" && obj !== null) {
+        // 找到第一个 包含对象元素 的数组属性（跳过字符串数组如 categories）
+        for (const val of Object.values(obj)) {
+          if (
+            Array.isArray(val) &&
+            val.length > 0 &&
+            typeof val[0] === "object" &&
+            val[0] !== null
+          ) {
+            parsed = val as any[];
+            break;
+          }
+        }
       }
+    } catch {
+      // 不是完整 JSON，继续尝试
+    }
+
+    // 策略2: 从文本中提取 JSON 数组
+    if (!parsed) {
+      const arrayMatch = cleaned.match(/\[[\s\S]*\]/);
+      if (arrayMatch) {
+        try {
+          parsed = JSON.parse(arrayMatch[0]);
+        } catch {
+          // 可能匹配到了不完整的 JSON
+        }
+      }
+    }
+
+    // 策略3: 从文本中提取 JSON 对象
+    if (!parsed) {
+      const objMatch = cleaned.match(/\{[\s\S]*\}/);
+      if (objMatch) {
+        try {
+          const obj = JSON.parse(objMatch[0]);
+          for (const val of Object.values(obj)) {
+            if (Array.isArray(val) && val.length > 0) {
+              parsed = val as any[];
+              break;
+            }
+          }
+        } catch {
+          // 最终也失败
+        }
+      }
+    }
+
+    if (parsed && Array.isArray(parsed)) {
+      items = parsed.map((item: any) => ({
+        id: item.id || `gen-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        title: item.title || "",
+        url: item.url || item.link || "",
+        source: item.source || "unknown",
+        author: item.author,
+        score: item.score,
+        commentCount: item.commentCount || item.comment_count,
+        publishedAt: item.publishedAt
+          ? new Date(item.publishedAt)
+          : new Date(),
+        fetchedAt: new Date(),
+        summary: item.summary || item.description || "",
+        categories: item.categories || item.tags || [],
+        relevanceScore: item.relevanceScore || item.relevance_score || item.recommendScore || item.recommend_score || item.recommendationScore || item.recommendation_score || item.score || 50,
+      }));
+    } else {
+      console.error("Failed to parse digest result JSON");
+      console.error("LLM output (first 500 chars):", content.slice(0, 500));
     }
 
     return {
