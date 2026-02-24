@@ -53,9 +53,26 @@ export class NewsDB {
         updated_at TEXT NOT NULL
       );
 
+      CREATE TABLE IF NOT EXISTS agent_runs (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        agent_name TEXT NOT NULL,
+        status TEXT NOT NULL,
+        started_at TEXT,
+        finished_at TEXT,
+        error TEXT,
+        items_count INTEGER DEFAULT 0
+      );
+
+      CREATE TABLE IF NOT EXISTS app_config (
+        key TEXT PRIMARY KEY,
+        value TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+
       CREATE INDEX IF NOT EXISTS idx_news_fetched ON news_items(fetched_at);
       CREATE INDEX IF NOT EXISTS idx_news_source ON news_items(source);
       CREATE INDEX IF NOT EXISTS idx_processed_score ON processed_news(relevance_score DESC);
+      CREATE INDEX IF NOT EXISTS idx_agent_runs_name ON agent_runs(agent_name);
     `);
   }
 
@@ -195,6 +212,58 @@ export class NewsDB {
       .prepare("SELECT 1 FROM news_items WHERE id = ?")
       .get(id);
     return row != null;
+  }
+
+  saveAgentRun(run: { agentName: string; status: string; startedAt: Date; finishedAt?: Date; error?: string; itemsCount?: number }): number {
+    const result = this.db.prepare(`
+      INSERT INTO agent_runs (agent_name, status, started_at, finished_at, error, items_count)
+      VALUES ($name, $status, $startedAt, $finishedAt, $error, $itemsCount)
+    `).run({
+      $name: run.agentName,
+      $status: run.status,
+      $startedAt: run.startedAt.toISOString(),
+      $finishedAt: run.finishedAt?.toISOString() || null,
+      $error: run.error || null,
+      $itemsCount: run.itemsCount || 0,
+    });
+    return Number(result.lastInsertRowid);
+  }
+
+  updateAgentRun(id: number, update: { status: string; finishedAt?: Date; error?: string; itemsCount?: number }) {
+    this.db.prepare(`
+      UPDATE agent_runs SET status = $status, finished_at = $finishedAt, error = $error, items_count = $itemsCount
+      WHERE id = $id
+    `).run({
+      $id: id,
+      $status: update.status,
+      $finishedAt: update.finishedAt?.toISOString() || null,
+      $error: update.error || null,
+      $itemsCount: update.itemsCount || 0,
+    });
+  }
+
+  getRecentAgentRuns(limit = 20): any[] {
+    return this.db.prepare(
+      "SELECT * FROM agent_runs ORDER BY id DESC LIMIT ?"
+    ).all(limit) as any[];
+  }
+
+  getAppConfig(key: string): string | null {
+    const row = this.db.prepare("SELECT value FROM app_config WHERE key = ?").get(key) as any;
+    return row?.value || null;
+  }
+
+  setAppConfig(key: string, value: string) {
+    this.db.prepare(`
+      INSERT OR REPLACE INTO app_config (key, value, updated_at) VALUES (?, ?, ?)
+    `).run(key, value, new Date().toISOString());
+  }
+
+  getAllAppConfig(): Record<string, string> {
+    const rows = this.db.prepare("SELECT key, value FROM app_config").all() as any[];
+    const result: Record<string, string> = {};
+    for (const row of rows) result[row.key] = row.value;
+    return result;
   }
 
   close() {
