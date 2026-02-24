@@ -1,0 +1,52 @@
+{
+  "ai": {
+    "defaultProvider": "openrouter",
+    "defaultModel": "anthropic/claude-sonnet-4",
+    "providers": {
+      "openrouter": { "apiKey": "env:OPENROUTER_API_KEY" },
+      "anthropic": { "apiKey": "env:ANTHROPIC_API_KEY" },
+      "openai": { "apiKey": "env:OPENAI_API_KEY" },
+      "deepseek": { "apiKey": "env:DEEPSEEK_API_KEY" },
+      "ollama": { "baseUrl": "http://localhost:11434" }
+    }
+  },
+  "sources": [
+    {
+      "type": "hackernews",
+      "enabled": true,
+      "maxItems": 30
+    },
+    {
+      "type": "rss",
+      "enabled": false,
+      "feeds": [
+        "https://feeds.arstechnica.com/arstechnica/index",
+        "https://www.theverge.com/rss/index.xml"
+      ]
+    }
+  ],
+  "schedule": {
+    "digest": "0 8 * * *",
+    "timezone": "Asia/Shanghai"
+  },
+  "delivery": {
+    "web": {
+      "enabled": true,
+      "port": 3000
+    },
+    "tui": {
+      "enabled": true
+    },
+    "slack": {
+      "enabled": false,
+      "appToken": "env:MOM_SLACK_APP_TOKEN",
+      "botToken": "env:MOM_SLACK_BOT_TOKEN",
+      "channelId": ""
+    }
+  },
+  "preferences": {
+    "language": "zh-CN",
+    "categories": ["tech", "ai", "startup", "science", "programming"],
+    "maxNewsPerDigest": 20
+  }
+}

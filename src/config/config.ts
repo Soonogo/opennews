@@ -1,0 +1,133 @@
+// OpenNews - 配置管理
+
+import type { NewsSource } from "../sources/types.ts";
+import { HackerNewsSource } from "../sources/hackernews.ts";
+import { RSSSource } from "../sources/rss.ts";
+
+export interface AIProviderConfig {
+  apiKey?: string;
+  baseUrl?: string;
+}
+
+export interface SourceConfig {
+  type: string;
+  enabled: boolean;
+  maxItems?: number;
+  feeds?: string[];
+}
+
+export interface ScheduleConfig {
+  digest: string;
+  timezone: string;
+}
+
+export interface WebDeliveryConfig {
+  enabled: boolean;
+  port: number;
+}
+
+export interface SlackDeliveryConfig {
+  enabled: boolean;
+  appToken: string;
+  botToken: string;
+  channelId: string;
+}
+
+export interface DeliveryConfig {
+  web: WebDeliveryConfig;
+  tui: { enabled: boolean };
+  slack: SlackDeliveryConfig;
+}
+
+export interface PreferencesConfig {
+  language: string;
+  categories: string[];
+  maxNewsPerDigest: number;
+}
+
+export interface AppConfig {
+  ai: {
+    defaultProvider: string;
+    defaultModel: string;
+    providers: Record<string, AIProviderConfig>;
+  };
+  sources: SourceConfig[];
+  schedule: ScheduleConfig;
+  delivery: DeliveryConfig;
+  preferences: PreferencesConfig;
+}
+
+function resolveEnvValue(value: string): string {
+  if (value.startsWith("env:")) {
+    const envKey = value.slice(4);
+    return process.env[envKey] || "";
+  }
+  return value;
+}
+
+export async function loadConfig(
+  configPath = "config.json"
+): Promise<AppConfig> {
+  const file = Bun.file(configPath);
+  if (!(await file.exists())) {
+    const example = Bun.file("config.example.json");
+    if (await example.exists()) {
+      console.log(
+        "config.json not found, copying from config.example.json..."
+      );
+      await Bun.write(configPath, await example.text());
+    } else {
+      throw new Error(
+        "No config.json or config.example.json found. Run with config.example.json as template."
+      );
+    }
+  }
+
+  const raw = await file.json();
+  const config = raw as AppConfig;
+
+  // 解析 env: 前缀的值
+  for (const [, providerConf] of Object.entries(config.ai.providers)) {
+    if (providerConf.apiKey) {
+      providerConf.apiKey = resolveEnvValue(providerConf.apiKey);
+    }
+  }
+
+  if (config.delivery.slack.appToken) {
+    config.delivery.slack.appToken = resolveEnvValue(
+      config.delivery.slack.appToken
+    );
+  }
+  if (config.delivery.slack.botToken) {
+    config.delivery.slack.botToken = resolveEnvValue(
+      config.delivery.slack.botToken
+    );
+  }
+
+  return config;
+}
+
+export function createSources(config: AppConfig): NewsSource[] {
+  const sources: NewsSource[] = [];
+
+  for (const src of config.sources) {
+    if (!src.enabled) continue;
+
+    switch (src.type) {
+      case "hackernews":
+        sources.push(new HackerNewsSource());
+        break;
+      case "rss":
+        if (src.feeds) {
+          for (const feed of src.feeds) {
+            sources.push(new RSSSource(feed));
+          }
+        }
+        break;
+      default:
+        console.warn(`Unknown source type: ${src.type}`);
+    }
+  }
+
+  return sources;
+}
