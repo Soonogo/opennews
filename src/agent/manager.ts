@@ -3,6 +3,7 @@ import type { NewsAgent } from "./agent.ts";
 import type { NewsDB } from "../storage/db.ts";
 import type { AppConfig } from "../config/config.ts";
 import { sendSlackDigest } from "../delivery/slack.ts";
+import { sendTelegramDigest } from "../delivery/telegram.ts";
 
 export interface AgentStatus {
   name: string;
@@ -42,15 +43,25 @@ export class AgentManager {
       intervalMs,
       running: true,
       lastRunAt: null as Date | null,
-      nextRunAt: new Date(Date.now() + intervalMs) as Date | null,
+      nextRunAt: null as Date | null,
       lastError: null as string | null,
       runCount: 0,
       executing: false,
     };
 
+    const scheduleNext = () => {
+      if (!state.running) return;
+      state.nextRunAt = new Date(Date.now() + state.intervalMs);
+      state.timer = setTimeout(() => execute(), state.intervalMs);
+    };
+
     const execute = async () => {
-      if (state.executing) return;
+      if (state.executing) {
+        scheduleNext();
+        return;
+      }
       state.executing = true;
+      state.nextRunAt = null;
       const runId = this.db.saveAgentRun({
         agentName: name,
         status: "running",
@@ -63,7 +74,6 @@ export class AgentManager {
         state.lastRunAt = new Date();
         state.lastError = null;
         state.runCount++;
-        state.nextRunAt = state.running ? new Date(Date.now() + state.intervalMs) : null;
 
         this.db.updateAgentRun(runId, {
           status: "completed",
@@ -74,6 +84,9 @@ export class AgentManager {
         // Push to delivery channels
         if (this.config.delivery.slack.enabled) {
           await sendSlackDigest(this.db, this.config.delivery.slack);
+        }
+        if (this.config.delivery.telegram?.enabled) {
+          await sendTelegramDigest(this.db, this.config.delivery.telegram);
         }
 
         console.log(`[AgentManager] "${name}" completed, ${digest.items.length} items`);
@@ -88,22 +101,25 @@ export class AgentManager {
         console.error(`[AgentManager] "${name}" failed:`, err.message);
       } finally {
         state.executing = false;
+        // Schedule next run AFTER this one finishes
+        scheduleNext();
       }
     };
 
-    state.timer = setInterval(execute, intervalMs);
+    // Run immediately on start, then schedule next after completion
+    execute();
     this.agents.set(name, state);
 
     // Save interval to app config
     this.db.setAppConfig(`agent.${name}.interval`, String(intervalMinutes));
 
-    console.log(`[AgentManager] "${name}" started, interval: ${intervalMinutes}min`);
+    console.log(`[AgentManager] "${name}" started, interval: ${intervalMinutes}min (runs after completion)`);
   }
 
   stopAgent(name: string) {
     const state = this.agents.get(name);
     if (state?.timer) {
-      clearInterval(state.timer);
+      clearTimeout(state.timer);
     }
     if (state) {
       state.running = false;

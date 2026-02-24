@@ -357,20 +357,66 @@ function renderRunsHistory(container: HTMLElement, runs: AgentRun[]) {
   }
 
   el.innerHTML = `<table class="runs-table">
-    <thead><tr><th>Agent</th><th>Status</th><th>Started</th><th>Duration</th><th>Items</th></tr></thead>
+    <thead><tr><th></th><th>Agent</th><th>Status</th><th>Started</th><th>Duration</th><th>Items</th></tr></thead>
     <tbody>${runs.map(run => {
       const duration = run.finished_at && run.started_at
-        ? Math.round((new Date(run.finished_at).getTime() - new Date(run.started_at).getTime()) / 1000) + 's'
+        ? Math.round((new Date(run.finished_at).getTime() - new Date(run.started_at).getTime()) / 1000)
+        : null;
+      const durationText = duration !== null
+        ? (duration >= 60 ? Math.floor(duration / 60) + 'm ' + (duration % 60) + 's' : duration + 's')
         : '-';
-      return `<tr>
+      const startedDate = run.started_at ? new Date(run.started_at) : null;
+      const finishedDate = run.finished_at ? new Date(run.finished_at) : null;
+
+      return `<tr class="run-row" data-run-id="${run.id}">
+        <td class="run-expand-cell"><span class="run-expand-icon">\u25B6</span></td>
         <td>${escapeHtml(run.agent_name)}</td>
         <td class="status-${run.status}">${run.status}</td>
         <td>${run.started_at ? timeSince(run.started_at) : '-'}</td>
-        <td>${duration}</td>
+        <td>${durationText}</td>
         <td>${run.items_count || '-'}</td>
+      </tr>
+      <tr class="run-detail-row" data-run-id="${run.id}">
+        <td colspan="6">
+          <div class="run-detail-card">
+            <div class="run-detail-grid">
+              <div class="run-detail-item">
+                <span class="run-detail-label">Started</span>
+                <span class="run-detail-value">${startedDate ? startedDate.toLocaleString() : '-'}</span>
+              </div>
+              <div class="run-detail-item">
+                <span class="run-detail-label">Finished</span>
+                <span class="run-detail-value">${finishedDate ? finishedDate.toLocaleString() : '-'}</span>
+              </div>
+              <div class="run-detail-item">
+                <span class="run-detail-label">Duration</span>
+                <span class="run-detail-value">${durationText}</span>
+              </div>
+              <div class="run-detail-item">
+                <span class="run-detail-label">Items Processed</span>
+                <span class="run-detail-value">${run.items_count || 0}</span>
+              </div>
+              ${run.error ? `<div class="run-detail-item run-detail-error">
+                <span class="run-detail-label">Error</span>
+                <span class="run-detail-value">${escapeHtml(run.error)}</span>
+              </div>` : ''}
+            </div>
+          </div>
+        </td>
       </tr>`;
     }).join('')}</tbody>
   </table>`;
+
+  // Attach click handlers for expand/collapse
+  el.querySelectorAll('.run-row').forEach(row => {
+    row.addEventListener('click', () => {
+      const id = row.getAttribute('data-run-id')!;
+      const detailRow = el.querySelector(`.run-detail-row[data-run-id="${id}"]`)!;
+      const icon = row.querySelector('.run-expand-icon')!;
+      detailRow.classList.toggle('expanded');
+      icon.classList.toggle('expanded');
+    });
+  });
 }
 
 function renderTelegramSection(container: HTMLElement, config: { enabled: boolean; botToken: string; chatId: string }) {
