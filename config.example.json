@@ -42,6 +42,11 @@
       "appToken": "env:MOM_SLACK_APP_TOKEN",
       "botToken": "env:MOM_SLACK_BOT_TOKEN",
       "channelId": ""
+    },
+    "telegram": {
+      "enabled": false,
+      "botToken": "",
+      "chatId": ""
     }
   },
   "preferences": {

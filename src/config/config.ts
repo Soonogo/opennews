@@ -33,10 +33,17 @@ export interface SlackDeliveryConfig {
   channelId: string;
 }
 
+export interface TelegramDeliveryConfig {
+  enabled: boolean;
+  botToken: string;
+  chatId: string;
+}
+
 export interface DeliveryConfig {
   web: WebDeliveryConfig;
   tui: { enabled: boolean };
   slack: SlackDeliveryConfig;
+  telegram: TelegramDeliveryConfig;
 }
 
 export interface PreferencesConfig {
@@ -108,6 +115,21 @@ export async function loadConfig(
   if (config.delivery.slack.botToken) {
     config.delivery.slack.botToken = resolveEnvValue(
       config.delivery.slack.botToken
+    );
+  }
+
+  // Default telegram config if missing
+  if (!config.delivery.telegram) {
+    (config.delivery as any).telegram = {
+      enabled: false,
+      botToken: "",
+      chatId: "",
+    };
+  }
+
+  if (config.delivery.telegram?.botToken) {
+    config.delivery.telegram.botToken = resolveEnvValue(
+      config.delivery.telegram.botToken
     );
   }
 
