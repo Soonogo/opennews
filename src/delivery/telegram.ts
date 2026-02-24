@@ -2,7 +2,7 @@
 
 import type { NewsDB } from "../storage/db.ts";
 import type { TelegramDeliveryConfig } from "../config/config.ts";
-import type { ProcessedNews } from "../sources/types.ts";
+import type { ProcessedNews, DigestResult } from "../sources/types.ts";
 
 const TELEGRAM_API = "https://api.telegram.org";
 
@@ -12,7 +12,8 @@ const TELEGRAM_API = "https://api.telegram.org";
  */
 export async function sendTelegramDigest(
   db: NewsDB,
-  config: TelegramDeliveryConfig
+  config: TelegramDeliveryConfig,
+  digestResult?: DigestResult
 ) {
   if (!config.enabled) return;
 
@@ -21,7 +22,7 @@ export async function sendTelegramDigest(
     return;
   }
 
-  const digest = db.getLatestDigest();
+  const digest = digestResult || db.getLatestDigest();
   if (!digest || digest.items.length === 0) {
     console.log("[Telegram] No digest to send");
     return;

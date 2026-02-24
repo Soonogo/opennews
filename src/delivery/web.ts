@@ -35,8 +35,21 @@ export function startWebServer(
         return Response.json(agentManager.getAllStatuses());
       },
 
-      "/api/agents/history": () => {
-        return Response.json(db.getRecentAgentRuns(20));
+      "/api/agents/history": {
+        GET: () => {
+          return Response.json(db.getRecentAgentRuns(20));
+        },
+        DELETE: () => {
+          db.clearAgentRuns();
+          return Response.json({ ok: true });
+        },
+      },
+
+      "/api/agents/history/:id": {
+        DELETE: (req) => {
+          db.deleteAgentRun(Number(req.params.id));
+          return Response.json({ ok: true });
+        },
       },
 
       "/api/agents/:name/start": {

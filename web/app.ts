@@ -229,7 +229,10 @@ async function renderConfigPage(container: HTMLElement) {
         <section class="config-section">
           <h2>Agent Management</h2>
           <div id="agents-list"></div>
-          <h3>Recent Runs</h3>
+          <div class="runs-header">
+            <h3>Recent Runs</h3>
+            <button class="btn btn-sm btn-clear-runs">Clear All</button>
+          </div>
           <div id="runs-history"></div>
         </section>
         <section class="config-section">
@@ -242,6 +245,18 @@ async function renderConfigPage(container: HTMLElement) {
     renderAgentsSection(container, agents);
     renderRunsHistory(container, runs);
     renderTelegramSection(container, telegramConfig);
+
+    // Clear all runs button
+    container.querySelector('.btn-clear-runs')?.addEventListener('click', async () => {
+      if (!confirm('Clear all run history?')) return;
+      try {
+        await fetchJson('/api/agents/history', { method: 'DELETE' });
+        showToast('Run history cleared');
+        renderConfigPage(document.getElementById('page-content')!);
+      } catch (err: any) {
+        showToast(err.message, 'error');
+      }
+    });
   } catch (err: any) {
     container.innerHTML = `<div class="page-container"><div class="empty"><h2>Error</h2><p>${escapeHtml(err.message)}</p></div></div>`;
   }
@@ -357,7 +372,7 @@ function renderRunsHistory(container: HTMLElement, runs: AgentRun[]) {
   }
 
   el.innerHTML = `<table class="runs-table">
-    <thead><tr><th></th><th>Agent</th><th>Status</th><th>Started</th><th>Duration</th><th>Items</th></tr></thead>
+    <thead><tr><th></th><th>Agent</th><th>Status</th><th>Started</th><th>Duration</th><th>Items</th><th></th></tr></thead>
     <tbody>${runs.map(run => {
       const duration = run.finished_at && run.started_at
         ? Math.round((new Date(run.finished_at).getTime() - new Date(run.started_at).getTime()) / 1000)
@@ -375,9 +390,10 @@ function renderRunsHistory(container: HTMLElement, runs: AgentRun[]) {
         <td>${run.started_at ? timeSince(run.started_at) : '-'}</td>
         <td>${durationText}</td>
         <td>${run.items_count || '-'}</td>
+        <td class="run-delete-cell"><button class="btn-delete-run" data-run-id="${run.id}" title="Delete">\u00D7</button></td>
       </tr>
       <tr class="run-detail-row" data-run-id="${run.id}">
-        <td colspan="6">
+        <td colspan="7">
           <div class="run-detail-card">
             <div class="run-detail-grid">
               <div class="run-detail-item">
@@ -409,12 +425,30 @@ function renderRunsHistory(container: HTMLElement, runs: AgentRun[]) {
 
   // Attach click handlers for expand/collapse
   el.querySelectorAll('.run-row').forEach(row => {
-    row.addEventListener('click', () => {
+    row.addEventListener('click', (e) => {
+      // Don't expand when clicking delete button
+      if ((e.target as HTMLElement).closest('.btn-delete-run')) return;
       const id = row.getAttribute('data-run-id')!;
       const detailRow = el.querySelector(`.run-detail-row[data-run-id="${id}"]`)!;
       const icon = row.querySelector('.run-expand-icon')!;
       detailRow.classList.toggle('expanded');
       icon.classList.toggle('expanded');
+    });
+  });
+
+  // Attach delete handlers
+  el.querySelectorAll('.btn-delete-run').forEach(btn => {
+    btn.addEventListener('click', async (e) => {
+      e.stopPropagation();
+      const id = (btn as HTMLElement).getAttribute('data-run-id')!;
+      try {
+        await fetchJson('/api/agents/history/' + id, { method: 'DELETE' });
+        // Remove both the row and detail row from DOM
+        el.querySelector(`.run-row[data-run-id="${id}"]`)?.remove();
+        el.querySelector(`.run-detail-row[data-run-id="${id}"]`)?.remove();
+      } catch (err: any) {
+        showToast(err.message, 'error');
+      }
     });
   });
 }

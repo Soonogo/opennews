@@ -248,6 +248,24 @@ export class NewsDB {
     ).all(limit) as any[];
   }
 
+  deleteAgentRun(id: number) {
+    this.db.prepare("DELETE FROM agent_runs WHERE id = ?").run(id);
+  }
+
+  clearAgentRuns() {
+    this.db.exec("DELETE FROM agent_runs");
+  }
+
+  /** Mark stale "running" records as failed (e.g. after server restart) */
+  cleanupStaleAgentRuns() {
+    const now = new Date().toISOString();
+    const result = this.db.prepare(`
+      UPDATE agent_runs SET status = 'failed', finished_at = $now, error = 'Server restarted while running'
+      WHERE status = 'running'
+    `).run({ $now: now });
+    return result.changes;
+  }
+
   getAppConfig(key: string): string | null {
     const row = this.db.prepare("SELECT value FROM app_config WHERE key = ?").get(key) as any;
     return row?.value || null;

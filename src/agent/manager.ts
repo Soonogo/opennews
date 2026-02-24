@@ -86,7 +86,7 @@ export class AgentManager {
           await sendSlackDigest(this.db, this.config.delivery.slack);
         }
         if (this.config.delivery.telegram?.enabled) {
-          await sendTelegramDigest(this.db, this.config.delivery.telegram);
+          await sendTelegramDigest(this.db, this.config.delivery.telegram, digest);
         }
 
         console.log(`[AgentManager] "${name}" completed, ${digest.items.length} items`);

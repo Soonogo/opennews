@@ -14,6 +14,23 @@ async function main() {
   const config = await loadConfig();
   const sources = createSources(config);
   const db = new NewsDB();
+
+  // Cleanup stale "running" records from previous crashes/restarts
+  const cleaned = db.cleanupStaleAgentRuns();
+  if (cleaned > 0) {
+    console.log(`[Startup] Marked ${cleaned} stale running record(s) as failed`);
+  }
+
+  // Load telegram config from DB (web UI saves there)
+  const tgEnabled = db.getAppConfig("telegram.enabled");
+  if (tgEnabled !== null) {
+    config.delivery.telegram = {
+      enabled: tgEnabled === "true",
+      botToken: db.getAppConfig("telegram.botToken") || "",
+      chatId: db.getAppConfig("telegram.chatId") || "",
+    };
+  }
+
   const agent = new NewsAgent(config, sources, db);
   const agentManager = new AgentManager(agent, db, config);
 
