@@ -42,7 +42,7 @@ export class AgentManager {
       intervalMs,
       running: true,
       lastRunAt: null as Date | null,
-      nextRunAt: new Date(Date.now() + intervalMs),
+      nextRunAt: new Date(Date.now() + intervalMs) as Date | null,
       lastError: null as string | null,
       runCount: 0,
       executing: false,

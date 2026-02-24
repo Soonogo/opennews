@@ -62,7 +62,7 @@ function scoreClass(s: number): string {
 async function fetchJson<T>(url: string, options?: RequestInit): Promise<T> {
   const res = await fetch(url, options);
   if (!res.ok) throw new Error(`HTTP ${res.status}`);
-  return res.json();
+  return res.json() as Promise<T>;
 }
 
 function showToast(message: string, type: 'success' | 'error' = 'success') {
@@ -325,7 +325,7 @@ function buildAgentCard(agent: AgentStatus): string {
   const statusText = agent.running
     ? `Running · every ${agent.intervalMinutes} min`
     : 'Stopped';
-  const metaParts = [];
+  const metaParts: string[] = [];
   if (agent.lastRunAt) metaParts.push('Last run: ' + timeSince(agent.lastRunAt));
   if (agent.nextRunAt) metaParts.push('Next: ' + timeSince(agent.nextRunAt));
   metaParts.push('Runs: ' + agent.runCount);
