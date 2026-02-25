@@ -41,6 +41,7 @@ export interface TelegramDeliveryConfig {
   enabled: boolean;
   botToken: string;
   chatId: string;
+  allowedChatIds?: string[];
 }
 
 export interface DeliveryConfig {
@@ -173,4 +174,12 @@ export function createSources(config: AppConfig): NewsSource[] {
   }
 
   return sources;
+}
+
+/** Toggle a source's enabled state in-memory */
+export function toggleSource(config: AppConfig, sourceType: string): { found: boolean; enabled: boolean } {
+  const source = config.sources.find(s => s.type === sourceType);
+  if (!source) return { found: false, enabled: false };
+  source.enabled = !source.enabled;
+  return { found: true, enabled: source.enabled };
 }

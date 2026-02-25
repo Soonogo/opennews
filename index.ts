@@ -10,6 +10,7 @@ import { AgentManager } from "./src/agent/manager.ts";
 import { startWebServer } from "./src/delivery/web.ts";
 import { displayDigestInTerminal } from "./src/delivery/tui.ts";
 import { sendSlackDigest } from "./src/delivery/slack.ts";
+import { TelegramBot } from "./src/delivery/telegram-bot.ts";
 
 async function main() {
   const args = process.argv.slice(2);
@@ -33,13 +34,14 @@ async function main() {
     logger.info(`[Startup] Marked ${cleaned} stale running record(s) as failed`);
   }
 
-  // Load telegram config from DB (web UI saves there)
+  // Load telegram config from DB (web UI saves there), preserve allowedChatIds from config.json
   const tgEnabled = db.getAppConfig("telegram.enabled");
   if (tgEnabled !== null) {
     config.delivery.telegram = {
+      ...config.delivery.telegram,
       enabled: tgEnabled === "true",
-      botToken: db.getAppConfig("telegram.botToken") || "",
-      chatId: db.getAppConfig("telegram.chatId") || "",
+      botToken: db.getAppConfig("telegram.botToken") || config.delivery.telegram.botToken,
+      chatId: db.getAppConfig("telegram.chatId") || config.delivery.telegram.chatId,
     };
   }
 
@@ -51,6 +53,13 @@ async function main() {
 
   // 启动 Web UI (passes agentManager for API endpoints)
   startWebServer(db, config, agentManager);
+
+  // Start Telegram bot controller (long polling)
+  let telegramBot: TelegramBot | null = null;
+  if (config.delivery.telegram?.botToken) {
+    telegramBot = new TelegramBot(config, agentManager, db);
+    telegramBot.start();
+  }
 
   // Start the default news-digest agent, every 5 minutes
   const defaultInterval = Number(db.getAppConfig("agent.news-digest.interval")) || 5;
@@ -85,6 +94,7 @@ async function main() {
   logger.info("\nOpenNews running. Press Ctrl+C to stop.");
   process.on("SIGINT", async () => {
     logger.info("\nShutting down...");
+    telegramBot?.stop();
     agentManager.stopAll();
     await shutdownTelemetry();
     db.close();
