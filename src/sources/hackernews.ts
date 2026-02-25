@@ -3,7 +3,7 @@
 import type { NewsItem, NewsSource } from "./types.ts";
 
 const HN_API = "https://hacker-news.firebaseio.com/v0";
-const FETCH_TIMEOUT = 5000; // 5s per request
+const FETCH_TIMEOUT = 15000; // 15s per request
 const CONCURRENCY = 10;    // max parallel requests
 
 interface HNItem {

@@ -98,7 +98,7 @@ export function createToolExecutors(
               `[${source.name}] Fetched ${result.length} items, ${newItems.length} new to DB`
             );
           } catch (err) {
-            logger.error(`[${source.name}] Fetch failed:`, err);
+            logger.error(`[${source.name}] Fetch failed:`, err instanceof Error ? err.message : String(err));
           }
         }
 
