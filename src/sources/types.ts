@@ -23,10 +23,18 @@ export interface ProcessedNews extends NewsItem {
   summary: string;
   categories: string[];
   relevanceScore: number;
+  valueScore?: number;
+  valueReason?: string;
+}
+
+export interface OtherNewsSummary {
+  count: number;
+  summary: string;
 }
 
 export interface DigestResult {
   items: ProcessedNews[];
+  otherNews?: OtherNewsSummary;
   generatedAt: Date;
   provider: string;
   model: string;

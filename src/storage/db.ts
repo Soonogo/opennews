@@ -74,6 +74,17 @@ export class NewsDB {
       CREATE INDEX IF NOT EXISTS idx_processed_score ON processed_news(relevance_score DESC);
       CREATE INDEX IF NOT EXISTS idx_agent_runs_name ON agent_runs(agent_name);
     `);
+
+    // Migrations for new columns
+    try {
+      this.db.exec("ALTER TABLE processed_news ADD COLUMN value_score REAL");
+    } catch { /* column already exists */ }
+    try {
+      this.db.exec("ALTER TABLE processed_news ADD COLUMN value_reason TEXT");
+    } catch { /* column already exists */ }
+    try {
+      this.db.exec("ALTER TABLE digests ADD COLUMN other_summary TEXT");
+    } catch { /* column already exists */ }
   }
 
   saveNewsItems(items: NewsItem[]) {
@@ -104,8 +115,8 @@ export class NewsDB {
 
   saveProcessedNews(items: ProcessedNews[]) {
     const stmt = this.db.prepare(`
-      INSERT OR REPLACE INTO processed_news (id, news_id, summary, categories, relevance_score, processed_at)
-      VALUES ($id, $newsId, $summary, $categories, $relevanceScore, $processedAt)
+      INSERT OR REPLACE INTO processed_news (id, news_id, summary, categories, relevance_score, processed_at, value_score, value_reason)
+      VALUES ($id, $newsId, $summary, $categories, $relevanceScore, $processedAt, $valueScore, $valueReason)
     `);
 
     const tx = this.db.transaction((items: ProcessedNews[]) => {
@@ -117,6 +128,8 @@ export class NewsDB {
           $categories: JSON.stringify(item.categories),
           $relevanceScore: item.relevanceScore,
           $processedAt: new Date().toISOString(),
+          $valueScore: item.valueScore || null,
+          $valueReason: item.valueReason || null,
         });
       }
     });
@@ -126,13 +139,14 @@ export class NewsDB {
 
   saveDigest(digest: DigestResult) {
     this.db.prepare(`
-      INSERT INTO digests (generated_at, provider, model, item_ids)
-      VALUES ($generatedAt, $provider, $model, $itemIds)
+      INSERT INTO digests (generated_at, provider, model, item_ids, other_summary)
+      VALUES ($generatedAt, $provider, $model, $itemIds, $otherSummary)
     `).run({
       $generatedAt: digest.generatedAt.toISOString(),
       $provider: digest.provider,
       $model: digest.model,
       $itemIds: JSON.stringify(digest.items.map((i) => i.id)),
+      $otherSummary: digest.otherNews ? JSON.stringify(digest.otherNews) : null,
     });
   }
 
@@ -146,8 +160,16 @@ export class NewsDB {
     const itemIds: string[] = JSON.parse(row.item_ids);
     const items = this.getProcessedNewsByIds(itemIds);
 
+    let otherNews: import("../sources/types.ts").OtherNewsSummary | undefined;
+    if (row.other_summary) {
+      try {
+        otherNews = JSON.parse(row.other_summary);
+      } catch { /* ignore parse error */ }
+    }
+
     return {
       items,
+      otherNews,
       generatedAt: new Date(row.generated_at),
       provider: row.provider,
       model: row.model,
@@ -160,7 +182,7 @@ export class NewsDB {
     const placeholders = ids.map(() => "?").join(",");
     const rows = this.db
       .prepare(
-        `SELECT n.*, p.summary, p.categories, p.relevance_score
+        `SELECT n.*, p.summary, p.categories, p.relevance_score, p.value_score, p.value_reason
          FROM news_items n
          JOIN processed_news p ON p.news_id = n.id
          WHERE n.id IN (${placeholders})
@@ -182,6 +204,8 @@ export class NewsDB {
       summary: r.summary,
       categories: JSON.parse(r.categories),
       relevanceScore: r.relevance_score,
+      valueScore: r.value_score,
+      valueReason: r.value_reason,
     }));
   }
 
