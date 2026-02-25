@@ -17,11 +17,31 @@
       "maxItems": 30
     },
     {
+      "type": "lobsters",
+      "enabled": true,
+      "maxItems": 25
+    },
+    {
+      "type": "reddit",
+      "enabled": true,
+      "subreddits": ["programming", "machinelearning", "technology"],
+      "maxItems": 20
+    },
+    {
       "type": "rss",
-      "enabled": false,
+      "enabled": true,
       "feeds": [
         "https://feeds.arstechnica.com/arstechnica/index",
-        "https://www.theverge.com/rss/index.xml"
+        "https://www.theverge.com/rss/index.xml",
+        "https://techcrunch.com/feed/",
+        "https://www.wired.com/feed/rss",
+        "https://www.technologyreview.com/feed/",
+        "https://huggingface.co/blog/feed.xml",
+        "https://blog.google/technology/ai/rss/",
+        "https://openai.com/blog/rss.xml",
+        "https://feed.infoq.com/",
+        "https://dev.to/feed/",
+        "https://feeds.bbci.co.uk/news/technology/rss.xml"
       ]
     }
   ],

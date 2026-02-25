@@ -3,6 +3,9 @@
 import type { NewsSource } from "../sources/types.ts";
 import { HackerNewsSource } from "../sources/hackernews.ts";
 import { RSSSource } from "../sources/rss.ts";
+import { LobstersSource } from "../sources/lobsters.ts";
+import { RedditSource } from "../sources/reddit.ts";
+import { logger } from "../logger.ts";
 
 export interface AIProviderConfig {
   apiKey?: string;
@@ -14,6 +17,7 @@ export interface SourceConfig {
   enabled: boolean;
   maxItems?: number;
   feeds?: string[];
+  subreddits?: string[];
 }
 
 export interface ScheduleConfig {
@@ -86,7 +90,7 @@ export async function loadConfig(
   if (!(await file.exists())) {
     const example = Bun.file("config.example.json");
     if (await example.exists()) {
-      console.log(
+      logger.info(
         "config.json not found, copying from config.example.json..."
       );
       await Bun.write(configPath, await example.text());
@@ -153,8 +157,18 @@ export function createSources(config: AppConfig): NewsSource[] {
           }
         }
         break;
+      case "lobsters":
+        sources.push(new LobstersSource());
+        break;
+      case "reddit":
+        if (src.subreddits) {
+          for (const sub of src.subreddits) {
+            sources.push(new RedditSource(sub));
+          }
+        }
+        break;
       default:
-        console.warn(`Unknown source type: ${src.type}`);
+        logger.warn(`Unknown source type: ${src.type}`);
     }
   }
 
