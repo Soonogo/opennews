@@ -3,6 +3,8 @@
 import type { NewsItem, NewsSource } from "./types.ts";
 
 const HN_API = "https://hacker-news.firebaseio.com/v0";
+const FETCH_TIMEOUT = 5000; // 5s per request
+const CONCURRENCY = 10;    // max parallel requests
 
 interface HNItem {
   id: number;
@@ -15,21 +17,38 @@ interface HNItem {
   type?: string;
 }
 
+/** Fetch in batches with concurrency limit */
+async function fetchBatched<T>(
+  ids: number[],
+  fn: (id: number) => Promise<T>,
+  concurrency: number
+): Promise<T[]> {
+  const results: T[] = [];
+  for (let i = 0; i < ids.length; i += concurrency) {
+    const batch = ids.slice(i, i + concurrency);
+    const batchResults = await Promise.all(batch.map(fn));
+    results.push(...batchResults);
+  }
+  return results;
+}
+
 export class HackerNewsSource implements NewsSource {
   readonly name = "HackerNews";
   readonly type = "hackernews";
 
   async fetch(maxItems: number): Promise<NewsItem[]> {
-    const res = await fetch(`${HN_API}/topstories.json`);
+    const res = await fetch(`${HN_API}/topstories.json`, { signal: AbortSignal.timeout(FETCH_TIMEOUT) });
     const ids = (await res.json()) as number[];
     const topIds = ids.slice(0, maxItems);
 
-    const items = await Promise.all(
-      topIds.map(async (id) => {
-        const itemRes = await fetch(`${HN_API}/item/${id}.json`);
+    const items = await fetchBatched(topIds, async (id) => {
+      try {
+        const itemRes = await fetch(`${HN_API}/item/${id}.json`, { signal: AbortSignal.timeout(FETCH_TIMEOUT) });
         return itemRes.json() as Promise<HNItem>;
-      })
-    );
+      } catch {
+        return null;
+      }
+    }, CONCURRENCY);
 
     return items
       .filter((item): item is HNItem => item != null && item.title != null)

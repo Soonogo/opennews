@@ -4,6 +4,7 @@ import type { NewsDB } from "../storage/db.ts";
 import type { AppConfig } from "../config/config.ts";
 import { sendSlackDigest } from "../delivery/slack.ts";
 import { sendTelegramDigest } from "../delivery/telegram.ts";
+import * as metrics from "../metrics.ts";
 
 export interface AgentStatus {
   name: string;
@@ -62,6 +63,7 @@ export class AgentManager {
       }
       state.executing = true;
       state.nextRunAt = null;
+      metrics.agentRunning.set({ agent: name }, 1);
       const runId = this.db.saveAgentRun({
         agentName: name,
         status: "running",
@@ -83,12 +85,25 @@ export class AgentManager {
 
         // Push to delivery channels
         if (this.config.delivery.slack.enabled) {
-          await sendSlackDigest(this.db, this.config.delivery.slack);
+          const end = metrics.deliveryDuration.startTimer({ channel: "slack" });
+          try {
+            await sendSlackDigest(this.db, this.config.delivery.slack);
+            metrics.deliveryTotal.inc({ channel: "slack", status: "ok" });
+          } catch (e) {
+            metrics.deliveryTotal.inc({ channel: "slack", status: "error" });
+          } finally { end(); }
         }
         if (this.config.delivery.telegram?.enabled) {
-          await sendTelegramDigest(this.db, this.config.delivery.telegram, digest);
+          const end = metrics.deliveryDuration.startTimer({ channel: "telegram" });
+          try {
+            await sendTelegramDigest(this.db, this.config.delivery.telegram, digest);
+            metrics.deliveryTotal.inc({ channel: "telegram", status: "ok" });
+          } catch (e) {
+            metrics.deliveryTotal.inc({ channel: "telegram", status: "error" });
+          } finally { end(); }
         }
 
+        metrics.digestTotal.inc({ status: "completed" });
         console.log(`[AgentManager] "${name}" completed, ${digest.items.length} items`);
       } catch (err: any) {
         state.lastError = err.message;
@@ -98,9 +113,11 @@ export class AgentManager {
           finishedAt: new Date(),
           error: err.message,
         });
+        metrics.digestTotal.inc({ status: "failed" });
         console.error(`[AgentManager] "${name}" failed:`, err.message);
       } finally {
         state.executing = false;
+        metrics.agentRunning.set({ agent: name }, 0);
         // Schedule next run AFTER this one finishes
         scheduleNext();
       }

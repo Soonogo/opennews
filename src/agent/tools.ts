@@ -3,6 +3,7 @@
 import { Type, type Static } from "@mariozechner/pi-ai";
 import type { NewsItem, NewsSource } from "../sources/types.ts";
 import type { NewsDB } from "../storage/db.ts";
+import * as metrics from "../metrics.ts";
 
 // Tool 参数 schemas
 export const FetchNewsParams = Type.Object({
@@ -75,7 +76,10 @@ export function createToolExecutors(
       const allItems: NewsItem[] = [];
       for (const source of targetSources) {
         try {
+          const endFetch = metrics.sourceFetchDuration.startTimer({ source: source.name });
           const items = await source.fetch(args.maxItems || 30);
+          endFetch();
+          metrics.sourceFetchItems.set({ source: source.name }, items.length);
           // 保存新条目到 DB（去重写入）
           const newItems = items.filter((item) => !db.hasNewsItem(item.id));
           if (newItems.length > 0) {

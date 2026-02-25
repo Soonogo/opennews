@@ -13,6 +13,7 @@ import type { AppConfig } from "../config/config.ts";
 import type { NewsSource } from "../sources/types.ts";
 import type { ProcessedNews, DigestResult } from "../sources/types.ts";
 import { NewsDB } from "../storage/db.ts";
+import * as metrics from "../metrics.ts";
 
 export class NewsAgent {
   private config: AppConfig;
@@ -82,6 +83,7 @@ export class NewsAgent {
   }
 
   async runDigest(): Promise<DigestResult> {
+    const endTotal = metrics.digestDuration.startTimer();
     const model = this.getModel();
     const tools = this.getTools();
     const { preferences } = this.config;
@@ -111,7 +113,9 @@ export class NewsAgent {
 
     // Agent 循环 - 执行工具调用直到完成
     let maxTurns = 10;
+    let turnIndex = 0;
     while (maxTurns-- > 0) {
+      const endTurn = metrics.llmTurnDuration.startTimer();
       const s = stream(model, context, streamOpts);
       const toolCalls: any[] = [];
 
@@ -129,6 +133,9 @@ export class NewsAgent {
 
       const result = await s.result();
       context.messages.push(result);
+      endTurn();
+      metrics.llmTurnsTotal.inc();
+      turnIndex++;
 
       if (toolCalls.length === 0) break;
 
@@ -137,7 +144,9 @@ export class NewsAgent {
         const executor =
           this.toolExecutors[tc.name as keyof typeof this.toolExecutors];
         if (executor) {
+          const endTool = metrics.toolDuration.startTimer({ tool: tc.name });
           const toolResult = await executor(tc.arguments);
+          endTool();
           context.messages.push({
             role: "toolResult",
             toolCallId: tc.id,
@@ -150,14 +159,20 @@ export class NewsAgent {
       }
     }
 
+    console.log(`[Agent] Completed in ${turnIndex} LLM turns`);
+
     // 解析最终结果
+    const endParse = metrics.digestPhase.startTimer({ phase: "parse_and_save" });
     const lastMsg = context.messages[context.messages.length - 1];
     const digest = this.parseDigestResult(lastMsg, model);
 
     if (digest.items.length > 0) {
       this.db.saveProcessedNews(digest.items);
       this.db.saveDigest(digest);
+      metrics.digestItemsProcessed.inc(digest.items.length);
     }
+    endParse();
+    endTotal();
 
     return digest;
   }

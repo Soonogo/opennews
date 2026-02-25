@@ -4,6 +4,7 @@ import type { NewsDB } from "../storage/db.ts";
 import type { AppConfig } from "../config/config.ts";
 import type { AgentManager } from "../agent/manager.ts";
 import { sendTelegramTestMessage } from "./telegram.ts";
+import { registry } from "../metrics.ts";
 import index from "../../web/index.html";
 
 export function startWebServer(
@@ -18,6 +19,14 @@ export function startWebServer(
     routes: {
       // Serve the frontend via HTML import (Bun bundles JS/CSS automatically)
       "/": index,
+
+      // === Prometheus metrics ===
+      "/metrics": async () => {
+        const metricsText = await registry.metrics();
+        return new Response(metricsText, {
+          headers: { "Content-Type": registry.contentType },
+        });
+      },
 
       // === News API ===
       "/api/digest": () => {
