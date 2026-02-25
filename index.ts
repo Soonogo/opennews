@@ -1,5 +1,8 @@
 // OpenNews - 主入口
 
+import { setDebugMode } from "./src/logger.ts";
+import { logger } from "./src/logger.ts";
+import { initTelemetry, shutdownTelemetry } from "./src/telemetry.ts";
 import { loadConfig, createSources } from "./src/config/config.ts";
 import { NewsDB } from "./src/storage/db.ts";
 import { NewsAgent } from "./src/agent/agent.ts";
@@ -9,7 +12,16 @@ import { displayDigestInTerminal } from "./src/delivery/tui.ts";
 import { sendSlackDigest } from "./src/delivery/slack.ts";
 
 async function main() {
-  console.log("OpenNews - AI News Agent starting...\n");
+  const args = process.argv.slice(2);
+
+  // Parse debug flag before anything else
+  if (args.includes("--debug") || args.includes("-d")) {
+    setDebugMode(true);
+  }
+
+  initTelemetry();
+
+  logger.info("OpenNews - AI News Agent starting...\n");
 
   const config = await loadConfig();
   const sources = createSources(config);
@@ -18,7 +30,7 @@ async function main() {
   // Cleanup stale "running" records from previous crashes/restarts
   const cleaned = db.cleanupStaleAgentRuns();
   if (cleaned > 0) {
-    console.log(`[Startup] Marked ${cleaned} stale running record(s) as failed`);
+    logger.info(`[Startup] Marked ${cleaned} stale running record(s) as failed`);
   }
 
   // Load telegram config from DB (web UI saves there)
@@ -34,8 +46,8 @@ async function main() {
   const agent = new NewsAgent(config, sources, db);
   const agentManager = new AgentManager(agent, db, config);
 
-  console.log(`Sources: ${sources.map((s) => s.name).join(", ")}`);
-  console.log(`AI: ${config.ai.defaultProvider} / ${config.ai.defaultModel}`);
+  logger.info(`Sources: ${sources.map((s) => s.name).join(", ")}`);
+  logger.info(`AI: ${config.ai.defaultProvider} / ${config.ai.defaultModel}`);
 
   // 启动 Web UI (passes agentManager for API endpoints)
   startWebServer(db, config, agentManager);
@@ -44,13 +56,11 @@ async function main() {
   const defaultInterval = Number(db.getAppConfig("agent.news-digest.interval")) || 5;
   agentManager.startAgent("news-digest", defaultInterval);
 
-  const args = process.argv.slice(2);
-
   if (args.includes("--now") || args.includes("-n")) {
     // 立即执行一次摘要
-    console.log("\n--- Running Digest Now ---\n");
+    logger.info("\n--- Running Digest Now ---\n");
     const digest = await agent.runDigest();
-    console.log(`\nDigest: ${digest.items.length} articles processed`);
+    logger.info(`\nDigest: ${digest.items.length} articles processed`);
 
     if (config.delivery.tui.enabled) {
       displayDigestInTerminal(db);
@@ -72,16 +82,18 @@ async function main() {
   }
 
   // 保持进程运行 (Web server + AgentManager)
-  console.log("\nOpenNews running. Press Ctrl+C to stop.");
-  process.on("SIGINT", () => {
-    console.log("\nShutting down...");
+  logger.info("\nOpenNews running. Press Ctrl+C to stop.");
+  process.on("SIGINT", async () => {
+    logger.info("\nShutting down...");
     agentManager.stopAll();
+    await shutdownTelemetry();
     db.close();
     process.exit(0);
   });
 }
 
-main().catch((err) => {
-  console.error("Fatal error:", err);
+main().catch(async (err) => {
+  logger.error("Fatal error:", err);
+  await shutdownTelemetry();
   process.exit(1);
 });

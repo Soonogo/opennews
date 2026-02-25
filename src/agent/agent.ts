@@ -14,6 +14,8 @@ import type { NewsSource } from "../sources/types.ts";
 import type { ProcessedNews, DigestResult } from "../sources/types.ts";
 import { NewsDB } from "../storage/db.ts";
 import * as metrics from "../metrics.ts";
+import { logger } from "../logger.ts";
+import { withSpan, tracer } from "../telemetry.ts";
 
 export class NewsAgent {
   private config: AppConfig;
@@ -83,98 +85,110 @@ export class NewsAgent {
   }
 
   async runDigest(): Promise<DigestResult> {
-    const endTotal = metrics.digestDuration.startTimer();
-    const model = this.getModel();
-    const tools = this.getTools();
-    const { preferences } = this.config;
-    const apiKey = this.getApiKey();
+    return withSpan("digest.run", {
+      "digest.provider": this.config.ai.defaultProvider,
+      "digest.model": this.config.ai.defaultModel,
+    }, async (rootSpan) => {
+      const endTotal = metrics.digestDuration.startTimer();
+      const model = this.getModel();
+      const tools = this.getTools();
+      const { preferences } = this.config;
+      const apiKey = this.getApiKey();
 
-    const context: Context = {
-      systemPrompt: NEWS_AGENT_SYSTEM_PROMPT,
-      messages: [],
-      tools,
-    };
+      const context: Context = {
+        systemPrompt: NEWS_AGENT_SYSTEM_PROMPT,
+        messages: [],
+        tools,
+      };
 
-    const userPrompt = `请执行每日新闻摘要任务：
+      const userPrompt = `请执行新闻价值筛选任务：
 
-1. 首先使用 fetch_news 工具抓取所有已启用新闻源的最新新闻
-2. 对抓取到的新闻使用 summarize 工具生成${preferences.language === "zh-CN" ? "中文" : "英文"}摘要
-3. 使用 categorize 工具对新闻分类
-4. 使用 recommend 工具根据用户偏好 [${preferences.categories.join(", ")}] 进行推荐排序，返回前 ${preferences.maxNewsPerDigest} 条
+1. 使用 fetch_news 工具抓取所有已启用新闻源的最新新闻
+2. 对每篇新闻进行价值评估（1-10分）
+3. 对 valueScore >= 7 的文章：使用 summarize 工具生成${preferences.language === "zh-CN" ? "中文" : "英文"}摘要，使用 categorize 工具分类
+4. 对 valueScore < 7 的文章：生成一段总结概述
 
 用户偏好的分类: ${preferences.categories.join(", ")}
-最大返回条数: ${preferences.maxNewsPerDigest}
 
-请严格按照步骤执行，最后以 JSON 格式返回处理后的新闻列表。`;
+请严格按照系统提示的 JSON 格式输出结果，包含 "valuable" 和 "other" 两个字段。`;
 
-    context.messages.push({ role: "user", content: userPrompt, timestamp: Date.now() });
+      context.messages.push({ role: "user", content: userPrompt, timestamp: Date.now() });
 
-    const streamOpts = apiKey ? { apiKey } : {};
+      const streamOpts = apiKey ? { apiKey } : {};
 
-    // Agent 循环 - 执行工具调用直到完成
-    let maxTurns = 10;
-    let turnIndex = 0;
-    while (maxTurns-- > 0) {
-      const endTurn = metrics.llmTurnDuration.startTimer();
-      const s = stream(model, context, streamOpts);
-      const toolCalls: any[] = [];
+      // Agent 循环 - 执行工具调用直到完成
+      let maxTurns = 10;
+      let turnIndex = 0;
+      while (maxTurns-- > 0) {
+        const endTurn = metrics.llmTurnDuration.startTimer();
+        const turnSpan = tracer.startSpan("digest.llm_turn", {
+          attributes: { "llm.turn_index": turnIndex },
+        });
+        const s = stream(model, context, streamOpts);
+        const toolCalls: any[] = [];
 
-      for await (const event of s) {
-        if (event.type === "text_delta") {
-          process.stdout.write(event.delta);
+        for await (const event of s) {
+          if (event.type === "text_delta") {
+            logger.debug(event.delta);
+          }
+          if (event.type === "toolcall_end") {
+            toolCalls.push(event.toolCall);
+          }
+          if (event.type === "error") {
+            logger.error("\n[Agent] LLM error:", event.error.errorMessage || event.reason);
+          }
         }
-        if (event.type === "toolcall_end") {
-          toolCalls.push(event.toolCall);
-        }
-        if (event.type === "error") {
-          console.error("\n[Agent] LLM error:", event.error.errorMessage || event.reason);
+
+        const result = await s.result();
+        context.messages.push(result);
+        endTurn();
+        turnSpan.end();
+        metrics.llmTurnsTotal.inc();
+        turnIndex++;
+
+        if (toolCalls.length === 0) break;
+
+        // 执行工具调用
+        for (const tc of toolCalls) {
+          const executor =
+            this.toolExecutors[tc.name as keyof typeof this.toolExecutors];
+          if (executor) {
+            await withSpan(`digest.tool.${tc.name}`, { "tool.name": tc.name }, async () => {
+              const endTool = metrics.toolDuration.startTimer({ tool: tc.name });
+              const toolResult = await executor(tc.arguments);
+              endTool();
+              context.messages.push({
+                role: "toolResult",
+                toolCallId: tc.id,
+                toolName: tc.name,
+                content: [{ type: "text", text: toolResult }],
+                isError: false,
+                timestamp: Date.now(),
+              });
+            });
+          }
         }
       }
 
-      const result = await s.result();
-      context.messages.push(result);
-      endTurn();
-      metrics.llmTurnsTotal.inc();
-      turnIndex++;
+      logger.info(`[Agent] Completed in ${turnIndex} LLM turns`);
 
-      if (toolCalls.length === 0) break;
+      // 解析最终结果
+      const endParse = metrics.digestPhase.startTimer({ phase: "parse_and_save" });
+      const lastMsg = context.messages[context.messages.length - 1];
+      const digest = this.parseDigestResult(lastMsg, model);
 
-      // 执行工具调用
-      for (const tc of toolCalls) {
-        const executor =
-          this.toolExecutors[tc.name as keyof typeof this.toolExecutors];
-        if (executor) {
-          const endTool = metrics.toolDuration.startTimer({ tool: tc.name });
-          const toolResult = await executor(tc.arguments);
-          endTool();
-          context.messages.push({
-            role: "toolResult",
-            toolCallId: tc.id,
-            toolName: tc.name,
-            content: [{ type: "text", text: toolResult }],
-            isError: false,
-            timestamp: Date.now(),
-          });
-        }
+      if (digest.items.length > 0) {
+        this.db.saveProcessedNews(digest.items);
+        this.db.saveDigest(digest);
+        metrics.digestItemsProcessed.inc(digest.items.length);
       }
-    }
+      endParse();
+      endTotal();
 
-    console.log(`[Agent] Completed in ${turnIndex} LLM turns`);
-
-    // 解析最终结果
-    const endParse = metrics.digestPhase.startTimer({ phase: "parse_and_save" });
-    const lastMsg = context.messages[context.messages.length - 1];
-    const digest = this.parseDigestResult(lastMsg, model);
-
-    if (digest.items.length > 0) {
-      this.db.saveProcessedNews(digest.items);
-      this.db.saveDigest(digest);
-      metrics.digestItemsProcessed.inc(digest.items.length);
-    }
-    endParse();
-    endTotal();
-
-    return digest;
+      rootSpan.setAttribute("digest.items_count", digest.items.length);
+      rootSpan.setAttribute("digest.llm_turns", turnIndex);
+      return digest;
+    });
   }
 
   private parseDigestResult(message: any, model: any): DigestResult {
@@ -189,6 +203,7 @@ export class NewsAgent {
           : "";
 
     let items: ProcessedNews[] = [];
+    let otherNews: import("../sources/types.ts").OtherNewsSummary | undefined;
 
     // 去掉 markdown 代码块标记
     const cleaned = content
@@ -196,89 +211,101 @@ export class NewsAgent {
       .replace(/```\s*/g, "")
       .trim();
 
-    // 尝试多种 JSON 提取策略
-    let parsed: any[] | null = null;
+    // 尝试解析新格式 { valuable: [...], other: { count, summary } }
+    let parsed: any = null;
 
-    // 策略1: 整体是 JSON 对象，包含数组属性
+    // 策略1: 直接解析整个 JSON
     try {
-      const obj = JSON.parse(cleaned);
-      if (Array.isArray(obj)) {
-        parsed = obj;
-      } else if (typeof obj === "object" && obj !== null) {
-        // 找到第一个 包含对象元素 的数组属性（跳过字符串数组如 categories）
-        for (const val of Object.values(obj)) {
-          if (
-            Array.isArray(val) &&
-            val.length > 0 &&
-            typeof val[0] === "object" &&
-            val[0] !== null
-          ) {
-            parsed = val as any[];
-            break;
-          }
-        }
-      }
+      parsed = JSON.parse(cleaned);
     } catch {
       // 不是完整 JSON，继续尝试
     }
 
-    // 策略2: 从文本中提取 JSON 数组
+    // 策略2: 从文本中提取 JSON 对象
+    if (!parsed) {
+      const objMatch = cleaned.match(/\{[\s\S]*\}/);
+      if (objMatch) {
+        try {
+          parsed = JSON.parse(objMatch[0]);
+        } catch {
+          // 可能不完整
+        }
+      }
+    }
+
+    // 策略3: 从文本中提取 JSON 数组 (兼容旧格式)
     if (!parsed) {
       const arrayMatch = cleaned.match(/\[[\s\S]*\]/);
       if (arrayMatch) {
         try {
           parsed = JSON.parse(arrayMatch[0]);
         } catch {
-          // 可能匹配到了不完整的 JSON
-        }
-      }
-    }
-
-    // 策略3: 从文本中提取 JSON 对象
-    if (!parsed) {
-      const objMatch = cleaned.match(/\{[\s\S]*\}/);
-      if (objMatch) {
-        try {
-          const obj = JSON.parse(objMatch[0]);
-          for (const val of Object.values(obj)) {
-            if (Array.isArray(val) && val.length > 0) {
-              parsed = val as any[];
-              break;
-            }
-          }
-        } catch {
           // 最终也失败
         }
       }
     }
 
-    if (parsed && Array.isArray(parsed)) {
-      items = parsed.map((item: any) => ({
-        id: item.id || `gen-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-        title: item.title || "",
-        url: item.url || item.link || "",
-        source: item.source || "unknown",
-        author: item.author,
-        score: item.score,
-        commentCount: item.commentCount || item.comment_count,
-        publishedAt: item.publishedAt
-          ? new Date(item.publishedAt)
-          : new Date(),
-        fetchedAt: new Date(),
-        summary: item.summary || item.description || "",
-        categories: item.categories || item.tags || [],
-        relevanceScore: item.relevanceScore || item.relevance_score || item.recommendScore || item.recommend_score || item.recommendationScore || item.recommendation_score || item.score || 50,
-      }));
+    if (parsed) {
+      // 新格式: { valuable: [...], other: { count, summary } }
+      if (parsed.valuable && Array.isArray(parsed.valuable)) {
+        items = parsed.valuable.map((item: any) => this.mapNewsItem(item));
+        if (parsed.other && typeof parsed.other === "object") {
+          otherNews = {
+            count: parsed.other.count || 0,
+            summary: parsed.other.summary || "",
+          };
+        }
+      }
+      // 兼容旧格式: 直接是数组
+      else if (Array.isArray(parsed)) {
+        items = parsed.map((item: any) => this.mapNewsItem(item));
+      }
+      // 兼容旧格式: 对象内含数组属性
+      else if (typeof parsed === "object" && parsed !== null) {
+        for (const val of Object.values(parsed)) {
+          if (
+            Array.isArray(val) &&
+            val.length > 0 &&
+            typeof val[0] === "object" &&
+            val[0] !== null
+          ) {
+            items = (val as any[]).map((item: any) => this.mapNewsItem(item));
+            break;
+          }
+        }
+      }
     } else {
-      console.error("Failed to parse digest result JSON");
-      console.error("LLM output (first 500 chars):", content.slice(0, 500));
+      logger.error("Failed to parse digest result JSON");
+      logger.error("LLM output (first 500 chars):", content.slice(0, 500));
     }
 
     return {
       items,
+      otherNews,
       generatedAt: new Date(),
       provider: this.config.ai.defaultProvider,
       model: typeof model === "object" ? model.id : String(model),
+    };
+  }
+
+  private mapNewsItem(item: any): ProcessedNews {
+    return {
+      id: item.id || `gen-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      title: item.title || "",
+      url: item.url || item.link || "",
+      source: item.source || "unknown",
+      author: item.author,
+      score: item.score,
+      commentCount: item.commentCount || item.comment_count,
+      publishedAt: item.publishedAt
+        ? new Date(item.publishedAt)
+        : new Date(),
+      fetchedAt: new Date(),
+      summary: item.summary || item.description || "",
+      categories: item.categories || item.tags || [],
+      relevanceScore: item.valueScore || item.relevanceScore || item.relevance_score || 50,
+      valueScore: item.valueScore || item.value_score,
+      valueReason: item.valueReason || item.value_reason || "",
     };
   }
 }

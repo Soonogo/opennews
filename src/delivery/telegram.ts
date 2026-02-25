@@ -3,6 +3,8 @@
 import type { NewsDB } from "../storage/db.ts";
 import type { TelegramDeliveryConfig } from "../config/config.ts";
 import type { ProcessedNews, DigestResult } from "../sources/types.ts";
+import { logger } from "../logger.ts";
+import { withSpan } from "../telemetry.ts";
 
 const TELEGRAM_API = "https://api.telegram.org";
 
@@ -18,42 +20,45 @@ export async function sendTelegramDigest(
   if (!config.enabled) return;
 
   if (!config.botToken || !config.chatId) {
-    console.warn("[Telegram] Missing botToken or chatId, skipping");
+    logger.warn("[Telegram] Missing botToken or chatId, skipping");
     return;
   }
 
-  const digest = digestResult || db.getLatestDigest();
-  if (!digest || digest.items.length === 0) {
-    console.log("[Telegram] No digest to send");
-    return;
-  }
-
-  const message = formatTelegramMessage(digest.items, digest.generatedAt);
-
-  try {
-    const res = await fetch(
-      `${TELEGRAM_API}/bot${config.botToken}/sendMessage`,
-      {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          chat_id: config.chatId,
-          text: message,
-          parse_mode: "HTML",
-          disable_web_page_preview: true,
-        }),
-      }
-    );
-
-    const data = (await res.json()) as { ok: boolean; description?: string };
-    if (data.ok) {
-      console.log(`[Telegram] Digest sent to chat ${config.chatId}`);
-    } else {
-      console.error(`[Telegram] Failed:`, data.description);
+  await withSpan("delivery.telegram", { "delivery.channel": "telegram" }, async (span) => {
+    const digest = digestResult || db.getLatestDigest();
+    if (!digest || digest.items.length === 0) {
+      logger.info("[Telegram] No digest to send");
+      return;
     }
-  } catch (err) {
-    console.error("[Telegram] Send failed:", err);
-  }
+
+    span.setAttribute("delivery.items_count", digest.items.length);
+    const message = formatTelegramMessage(digest.items, digest.generatedAt, digest.otherNews);
+
+    try {
+      const res = await fetch(
+        `${TELEGRAM_API}/bot${config.botToken}/sendMessage`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            chat_id: config.chatId,
+            text: message,
+            parse_mode: "HTML",
+            disable_web_page_preview: true,
+          }),
+        }
+      );
+
+      const data = (await res.json()) as { ok: boolean; description?: string };
+      if (data.ok) {
+        logger.info(`[Telegram] Digest sent to chat ${config.chatId}`);
+      } else {
+        logger.error(`[Telegram] Failed:`, data.description);
+      }
+    } catch (err) {
+      logger.error("[Telegram] Send failed:", err);
+    }
+  });
 }
 
 export async function sendTelegramTestMessage(
@@ -80,20 +85,27 @@ export async function sendTelegramTestMessage(
 
 function formatTelegramMessage(
   items: ProcessedNews[],
-  generatedAt: Date
+  generatedAt: Date,
+  otherNews?: import("../sources/types.ts").OtherNewsSummary
 ): string {
-  const header = `<b>OpenNews Daily Digest</b>\n${generatedAt.toLocaleString()} \u00b7 ${items.length} articles\n${"─".repeat(20)}`;
+  const header = `<b>OpenNews Daily Digest</b>\n${generatedAt.toLocaleString()} \u00b7 ${items.length} valuable articles\n${"─".repeat(20)}`;
 
   const articles = items
     .slice(0, 15)
     .map((item, i) => {
-      const score = item.relevanceScore || 0;
+      const score = item.valueScore || item.relevanceScore || 0;
       const tags = item.categories.map((c) => `#${c}`).join(" ");
-      return `\n<b>${i + 1}.</b> <a href="${item.url}">${escapeHtml(item.title)}</a>\n${escapeHtml(item.summary)}\n<i>${tags} \u00b7 Score: ${score}</i>`;
+      const reason = item.valueReason ? `\n💡 ${escapeHtml(item.valueReason)}` : "";
+      return `\n<b>${i + 1}.</b> <a href="${item.url}">${escapeHtml(item.title)}</a> [${score}/10]\n${escapeHtml(item.summary)}${reason}\n<i>${tags}</i>`;
     })
     .join("\n");
 
-  return `${header}\n${articles}`;
+  let otherSection = "";
+  if (otherNews && otherNews.count > 0) {
+    otherSection = `\n\n${"─".repeat(20)}\n<b>📋 Other News (${otherNews.count} items)</b>\n${escapeHtml(otherNews.summary)}`;
+  }
+
+  return `${header}\n${articles}${otherSection}`;
 }
 
 function escapeHtml(text: string): string {

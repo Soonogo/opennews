@@ -5,6 +5,8 @@ import type { AppConfig } from "../config/config.ts";
 import { sendSlackDigest } from "../delivery/slack.ts";
 import { sendTelegramDigest } from "../delivery/telegram.ts";
 import * as metrics from "../metrics.ts";
+import { logger } from "../logger.ts";
+import { withSpan } from "../telemetry.ts";
 
 export interface AgentStatus {
   name: string;
@@ -61,66 +63,70 @@ export class AgentManager {
         scheduleNext();
         return;
       }
-      state.executing = true;
-      state.nextRunAt = null;
-      metrics.agentRunning.set({ agent: name }, 1);
-      const runId = this.db.saveAgentRun({
-        agentName: name,
-        status: "running",
-        startedAt: new Date(),
+
+      await withSpan("agent.execute", { "agent.name": name }, async (span) => {
+        state.executing = true;
+        state.nextRunAt = null;
+        metrics.agentRunning.set({ agent: name }, 1);
+        const runId = this.db.saveAgentRun({
+          agentName: name,
+          status: "running",
+          startedAt: new Date(),
+        });
+
+        try {
+          logger.info(`[AgentManager] Running "${name}"...`);
+          const digest = await this.newsAgent.runDigest();
+          state.lastRunAt = new Date();
+          state.lastError = null;
+          state.runCount++;
+
+          this.db.updateAgentRun(runId, {
+            status: "completed",
+            finishedAt: new Date(),
+            itemsCount: digest.items.length,
+          });
+
+          // Push to delivery channels
+          if (this.config.delivery.slack.enabled) {
+            const end = metrics.deliveryDuration.startTimer({ channel: "slack" });
+            try {
+              await sendSlackDigest(this.db, this.config.delivery.slack);
+              metrics.deliveryTotal.inc({ channel: "slack", status: "ok" });
+            } catch (e) {
+              metrics.deliveryTotal.inc({ channel: "slack", status: "error" });
+            } finally { end(); }
+          }
+          if (this.config.delivery.telegram?.enabled) {
+            const end = metrics.deliveryDuration.startTimer({ channel: "telegram" });
+            try {
+              await sendTelegramDigest(this.db, this.config.delivery.telegram, digest);
+              metrics.deliveryTotal.inc({ channel: "telegram", status: "ok" });
+            } catch (e) {
+              metrics.deliveryTotal.inc({ channel: "telegram", status: "error" });
+            } finally { end(); }
+          }
+
+          span.setAttribute("agent.items_count", digest.items.length);
+          metrics.digestTotal.inc({ status: "completed" });
+          logger.info(`[AgentManager] "${name}" completed, ${digest.items.length} items`);
+        } catch (err: any) {
+          state.lastError = err.message;
+          state.lastRunAt = new Date();
+          this.db.updateAgentRun(runId, {
+            status: "failed",
+            finishedAt: new Date(),
+            error: err.message,
+          });
+          metrics.digestTotal.inc({ status: "failed" });
+          logger.error(`[AgentManager] "${name}" failed:`, err.message);
+        } finally {
+          state.executing = false;
+          metrics.agentRunning.set({ agent: name }, 0);
+          // Schedule next run AFTER this one finishes
+          scheduleNext();
+        }
       });
-
-      try {
-        console.log(`[AgentManager] Running "${name}"...`);
-        const digest = await this.newsAgent.runDigest();
-        state.lastRunAt = new Date();
-        state.lastError = null;
-        state.runCount++;
-
-        this.db.updateAgentRun(runId, {
-          status: "completed",
-          finishedAt: new Date(),
-          itemsCount: digest.items.length,
-        });
-
-        // Push to delivery channels
-        if (this.config.delivery.slack.enabled) {
-          const end = metrics.deliveryDuration.startTimer({ channel: "slack" });
-          try {
-            await sendSlackDigest(this.db, this.config.delivery.slack);
-            metrics.deliveryTotal.inc({ channel: "slack", status: "ok" });
-          } catch (e) {
-            metrics.deliveryTotal.inc({ channel: "slack", status: "error" });
-          } finally { end(); }
-        }
-        if (this.config.delivery.telegram?.enabled) {
-          const end = metrics.deliveryDuration.startTimer({ channel: "telegram" });
-          try {
-            await sendTelegramDigest(this.db, this.config.delivery.telegram, digest);
-            metrics.deliveryTotal.inc({ channel: "telegram", status: "ok" });
-          } catch (e) {
-            metrics.deliveryTotal.inc({ channel: "telegram", status: "error" });
-          } finally { end(); }
-        }
-
-        metrics.digestTotal.inc({ status: "completed" });
-        console.log(`[AgentManager] "${name}" completed, ${digest.items.length} items`);
-      } catch (err: any) {
-        state.lastError = err.message;
-        state.lastRunAt = new Date();
-        this.db.updateAgentRun(runId, {
-          status: "failed",
-          finishedAt: new Date(),
-          error: err.message,
-        });
-        metrics.digestTotal.inc({ status: "failed" });
-        console.error(`[AgentManager] "${name}" failed:`, err.message);
-      } finally {
-        state.executing = false;
-        metrics.agentRunning.set({ agent: name }, 0);
-        // Schedule next run AFTER this one finishes
-        scheduleNext();
-      }
     };
 
     // Run immediately on start, then schedule next after completion
@@ -130,7 +136,7 @@ export class AgentManager {
     // Save interval to app config
     this.db.setAppConfig(`agent.${name}.interval`, String(intervalMinutes));
 
-    console.log(`[AgentManager] "${name}" started, interval: ${intervalMinutes}min (runs after completion)`);
+    logger.info(`[AgentManager] "${name}" started, interval: ${intervalMinutes}min (runs after completion)`);
   }
 
   stopAgent(name: string) {
@@ -143,7 +149,7 @@ export class AgentManager {
       state.timer = null;
       state.nextRunAt = null;
     }
-    console.log(`[AgentManager] "${name}" stopped`);
+    logger.info(`[AgentManager] "${name}" stopped`);
   }
 
   stopAll() {

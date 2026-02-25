@@ -4,6 +4,8 @@ import { Type, type Static } from "@mariozechner/pi-ai";
 import type { NewsItem, NewsSource } from "../sources/types.ts";
 import type { NewsDB } from "../storage/db.ts";
 import * as metrics from "../metrics.ts";
+import { logger } from "../logger.ts";
+import { withSpan } from "../telemetry.ts";
 
 // Tool 参数 schemas
 export const FetchNewsParams = Type.Object({
@@ -68,43 +70,49 @@ export function createToolExecutors(
     fetch_news: async (
       args: Static<typeof FetchNewsParams>
     ): Promise<string> => {
-      const targetSources =
-        args.sources.length > 0
-          ? sources.filter((s) => args.sources.includes(s.name))
-          : sources;
+      return withSpan("source.fetch_all", { "source.count": sources.length }, async () => {
+        const targetSources =
+          args.sources.length > 0
+            ? sources.filter((s) => args.sources.includes(s.name))
+            : sources;
 
-      const allItems: NewsItem[] = [];
-      for (const source of targetSources) {
-        try {
-          const endFetch = metrics.sourceFetchDuration.startTimer({ source: source.name });
-          const items = await source.fetch(args.maxItems || 30);
-          endFetch();
-          metrics.sourceFetchItems.set({ source: source.name }, items.length);
-          // 保存新条目到 DB（去重写入）
-          const newItems = items.filter((item) => !db.hasNewsItem(item.id));
-          if (newItems.length > 0) {
-            db.saveNewsItems(newItems);
+        const allItems: NewsItem[] = [];
+        for (const source of targetSources) {
+          try {
+            const result = await withSpan(`source.fetch.${source.name}`, { "source.name": source.name }, async (span) => {
+              const endFetch = metrics.sourceFetchDuration.startTimer({ source: source.name });
+              const items = await source.fetch(args.maxItems || 30);
+              endFetch();
+              span.setAttribute("source.items_count", items.length);
+              metrics.sourceFetchItems.set({ source: source.name }, items.length);
+              return items;
+            });
+            // 保存新条目到 DB（去重写入）
+            const newItems = result.filter((item) => !db.hasNewsItem(item.id));
+            if (newItems.length > 0) {
+              db.saveNewsItems(newItems);
+            }
+            // 所有抓取到的条目都返回给 LLM 处理
+            allItems.push(...result);
+            logger.info(
+              `[${source.name}] Fetched ${result.length} items, ${newItems.length} new to DB`
+            );
+          } catch (err) {
+            logger.error(`[${source.name}] Fetch failed:`, err);
           }
-          // 所有抓取到的条目都返回给 LLM 处理
-          allItems.push(...items);
-          console.log(
-            `[${source.name}] Fetched ${items.length} items, ${newItems.length} new to DB`
-          );
-        } catch (err) {
-          console.error(`[${source.name}] Fetch failed:`, err);
         }
-      }
 
-      return JSON.stringify(
-        allItems.map((i) => ({
-          id: i.id,
-          title: i.title,
-          url: i.url,
-          source: i.source,
-          score: i.score,
-          content: i.content?.slice(0, 500),
-        }))
-      );
+        return JSON.stringify(
+          allItems.map((i) => ({
+            id: i.id,
+            title: i.title,
+            url: i.url,
+            source: i.source,
+            score: i.score,
+            content: i.content?.slice(0, 500),
+          }))
+        );
+      });
     },
 
     summarize: async (args: Static<typeof SummarizeParams>): Promise<string> => {
