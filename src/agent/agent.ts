@@ -90,18 +90,41 @@ export class NewsAgent {
       "digest.model": this.config.ai.defaultModel,
     }, async (rootSpan) => {
       const endTotal = metrics.digestDuration.startTimer();
-      const model = this.getModel();
-      const tools = this.getTools();
-      const { preferences } = this.config;
-      const apiKey = this.getApiKey();
 
-      const context: Context = {
-        systemPrompt: NEWS_AGENT_SYSTEM_PROMPT,
-        messages: [],
-        tools,
-      };
+      let digest: DigestResult;
+      try {
+        digest = await this.runDigestWithTools(rootSpan);
+      } catch (err) {
+        logger.info("[Agent] Tool calling failed, falling back to direct mode:", err instanceof Error ? err.message : String(err));
+        digest = { items: [], generatedAt: new Date(), provider: this.config.ai.defaultProvider, model: this.config.ai.defaultModel };
+      }
 
-      const userPrompt = `请执行新闻价值筛选任务：
+      // 如果 tool calling 模式返回空结果，回退到直接模式
+      if (digest.items.length === 0) {
+        logger.info("[Agent] Tool calling returned empty, using direct mode (no tool calls)");
+        digest = await this.runDigestDirect(rootSpan);
+      }
+
+      endTotal();
+      rootSpan.setAttribute("digest.items_count", digest.items.length);
+      return digest;
+    });
+  }
+
+  /** Tool calling 模式：LLM 主动调用 fetch_news 等工具 */
+  private async runDigestWithTools(rootSpan: any): Promise<DigestResult> {
+    const model = this.getModel();
+    const tools = this.getTools();
+    const { preferences } = this.config;
+    const apiKey = this.getApiKey();
+
+    const context: Context = {
+      systemPrompt: NEWS_AGENT_SYSTEM_PROMPT,
+      messages: [],
+      tools,
+    };
+
+    const userPrompt = `请执行新闻价值筛选任务：
 
 1. 使用 fetch_news 工具抓取所有已启用新闻源的最新新闻
 2. 对每篇新闻进行价值评估（1-10分）
@@ -112,83 +135,202 @@ export class NewsAgent {
 
 请严格按照系统提示的 JSON 格式输出结果，包含 "valuable" 和 "other" 两个字段。`;
 
-      context.messages.push({ role: "user", content: userPrompt, timestamp: Date.now() });
+    context.messages.push({ role: "user", content: userPrompt, timestamp: Date.now() });
 
-      const streamOpts = apiKey ? { apiKey } : {};
+    const streamOpts = apiKey ? { apiKey } : {};
 
-      // Agent 循环 - 执行工具调用直到完成
-      let maxTurns = 10;
-      let turnIndex = 0;
-      while (maxTurns-- > 0) {
-        const endTurn = metrics.llmTurnDuration.startTimer();
-        const turnSpan = tracer.startSpan("digest.llm_turn", {
-          attributes: { "llm.turn_index": turnIndex },
-        });
-        const s = stream(model, context, streamOpts);
-        const toolCalls: any[] = [];
+    // Agent 循环 - 执行工具调用直到完成
+    let maxTurns = 10;
+    let turnIndex = 0;
+    let hadError = false;
+    while (maxTurns-- > 0) {
+      const endTurn = metrics.llmTurnDuration.startTimer();
+      const turnSpan = tracer.startSpan("digest.llm_turn", {
+        attributes: { "llm.turn_index": turnIndex },
+      });
+      const s = stream(model, context, streamOpts);
+      const toolCalls: any[] = [];
 
-        for await (const event of s) {
-          if (event.type === "text_delta") {
-            logger.debug(event.delta);
-          }
-          if (event.type === "toolcall_end") {
-            toolCalls.push(event.toolCall);
-          }
-          if (event.type === "error") {
-            logger.error("\n[Agent] LLM error:", event.error.errorMessage || event.reason);
-          }
+      for await (const event of s) {
+        if (event.type === "text_delta") {
+          logger.debug(event.delta);
         }
+        if (event.type === "toolcall_end") {
+          toolCalls.push(event.toolCall);
+        }
+        if (event.type === "error") {
+          const errMsg = (event as any).error?.errorMessage || (event as any).reason || "unknown";
+          logger.error("\n[Agent] LLM error:", errMsg);
+          hadError = true;
+        }
+      }
 
-        const result = await s.result();
-        context.messages.push(result);
-        endTurn();
-        turnSpan.end();
-        metrics.llmTurnsTotal.inc();
-        turnIndex++;
+      const result = await s.result();
+      context.messages.push(result);
+      endTurn();
+      turnSpan.end();
+      metrics.llmTurnsTotal.inc();
+      turnIndex++;
 
-        if (toolCalls.length === 0) break;
+      if (toolCalls.length === 0) break;
 
-        // 执行工具调用
-        for (const tc of toolCalls) {
-          const executor =
-            this.toolExecutors[tc.name as keyof typeof this.toolExecutors];
-          if (executor) {
-            await withSpan(`digest.tool.${tc.name}`, { "tool.name": tc.name }, async () => {
-              const endTool = metrics.toolDuration.startTimer({ tool: tc.name });
-              const toolResult = await executor(tc.arguments);
-              endTool();
-              context.messages.push({
-                role: "toolResult",
-                toolCallId: tc.id,
-                toolName: tc.name,
-                content: [{ type: "text", text: toolResult }],
-                isError: false,
-                timestamp: Date.now(),
-              });
+      // 执行工具调用
+      for (const tc of toolCalls) {
+        const executor =
+          this.toolExecutors[tc.name as keyof typeof this.toolExecutors];
+        if (executor) {
+          await withSpan(`digest.tool.${tc.name}`, { "tool.name": tc.name }, async () => {
+            const endTool = metrics.toolDuration.startTimer({ tool: tc.name });
+            const toolResult = await executor(tc.arguments);
+            endTool();
+            context.messages.push({
+              role: "toolResult",
+              toolCallId: tc.id,
+              toolName: tc.name,
+              content: [{ type: "text", text: toolResult }],
+              isError: false,
+              timestamp: Date.now(),
             });
-          }
+          });
         }
       }
+    }
 
-      logger.info(`[Agent] Completed in ${turnIndex} LLM turns`);
+    logger.info(`[Agent] Tool mode completed in ${turnIndex} LLM turns`);
 
-      // 解析最终结果
-      const endParse = metrics.digestPhase.startTimer({ phase: "parse_and_save" });
-      const lastMsg = context.messages[context.messages.length - 1];
-      const digest = this.parseDigestResult(lastMsg, model);
+    // 如果第一轮就出错且无输出，提前返回空结果触发回退
+    const lastMsg = context.messages[context.messages.length - 1];
+    const lastContent = this.extractContent(lastMsg);
+    if (hadError && !lastContent.trim()) {
+      return { items: [], generatedAt: new Date(), provider: this.config.ai.defaultProvider, model: model.id || String(model) };
+    }
 
-      if (digest.items.length > 0) {
-        this.db.saveProcessedNews(digest.items);
-        this.db.saveDigest(digest);
-        metrics.digestItemsProcessed.inc(digest.items.length);
+    // 解析最终结果
+    const endParse = metrics.digestPhase.startTimer({ phase: "parse_and_save" });
+    const digest = this.parseDigestResult(lastMsg, model);
+
+    if (digest.items.length > 0) {
+      this.db.saveProcessedNews(digest.items);
+      this.db.saveDigest(digest);
+      metrics.digestItemsProcessed.inc(digest.items.length);
+    }
+    endParse();
+
+    rootSpan.setAttribute("digest.llm_turns", turnIndex);
+    return digest;
+  }
+
+  /** 直接模式：先在代码里抓取新闻，再把数据传给 LLM 分析（不依赖 tool calling） */
+  private async runDigestDirect(rootSpan: any): Promise<DigestResult> {
+    const model = this.getModel();
+    const { preferences } = this.config;
+    const apiKey = this.getApiKey();
+
+    // 1. 直接抓取新闻
+    const allItems: import("../sources/types.ts").NewsItem[] = [];
+    for (const source of this.sources) {
+      try {
+        const items = await source.fetch(preferences.maxNewsPerDigest || 30);
+        const newItems = items.filter((item) => !this.db.hasNewsItem(item.id));
+        if (newItems.length > 0) {
+          this.db.saveNewsItems(newItems);
+        }
+        allItems.push(...items);
+        logger.info(`[${source.name}] Fetched ${items.length} items, ${newItems.length} new to DB`);
+      } catch (err) {
+        logger.error(`[${source.name}] Fetch failed:`, err instanceof Error ? err.message : String(err));
       }
-      endParse();
-      endTotal();
+    }
 
-      rootSpan.setAttribute("digest.items_count", digest.items.length);
-      rootSpan.setAttribute("digest.llm_turns", turnIndex);
-      return digest;
-    });
+    if (allItems.length === 0) {
+      logger.error("[Agent] No news fetched from any source");
+      return { items: [], generatedAt: new Date(), provider: this.config.ai.defaultProvider, model: model.id || String(model) };
+    }
+
+    logger.info(`[Agent] Direct mode: fetched ${allItems.length} items, sending to LLM for analysis`);
+
+    // 2. 构建包含新闻数据的 prompt，不使用 tools
+    const newsData = allItems.map((i) => ({
+      id: i.id,
+      title: i.title,
+      url: i.url,
+      source: i.source,
+      score: i.score,
+      content: i.content?.slice(0, 300),
+    }));
+
+    const lang = preferences.language === "zh-CN" ? "中文" : "英文";
+    const userPrompt = `以下是从多个新闻源抓取的 ${allItems.length} 篇最新文章：
+
+${JSON.stringify(newsData, null, 0)}
+
+请执行新闻价值筛选任务：
+1. 对每篇新闻进行价值评估（1-10分）
+2. 对 valueScore >= 7 的文章：生成${lang}摘要（2-3句），并分类
+3. 对 valueScore < 7 的文章：生成一段总结概述
+
+用户偏好的分类: ${preferences.categories.join(", ")}
+
+请严格按照以下 JSON 格式输出结果（不要输出其他内容）：
+{
+  "valuable": [
+    { "id": "原始ID", "title": "标题", "url": "链接", "source": "来源", "summary": "摘要", "categories": ["tag1"], "valueScore": 8, "valueReason": "理由" }
+  ],
+  "other": { "count": 数量, "summary": "其余新闻概述" }
+}`;
+
+    const context: Context = {
+      systemPrompt: NEWS_AGENT_SYSTEM_PROMPT,
+      messages: [{ role: "user", content: userPrompt, timestamp: Date.now() }],
+      tools: [],
+    };
+
+    const streamOpts = apiKey ? { apiKey } : {};
+    const endTurn = metrics.llmTurnDuration.startTimer();
+    const s = stream(model, context, streamOpts);
+
+    for await (const event of s) {
+      if (event.type === "text_delta") {
+        logger.debug(event.delta);
+      }
+      if (event.type === "error") {
+        logger.error("[Agent] Direct mode LLM error:", (event as any).error?.errorMessage || (event as any).reason);
+      }
+    }
+
+    const result = await s.result();
+    context.messages.push(result);
+    endTurn();
+    metrics.llmTurnsTotal.inc();
+
+    logger.info("[Agent] Direct mode completed");
+
+    // 解析结果
+    const endParse = metrics.digestPhase.startTimer({ phase: "parse_and_save" });
+    const digest = this.parseDigestResult(result, model);
+
+    if (digest.items.length > 0) {
+      this.db.saveProcessedNews(digest.items);
+      this.db.saveDigest(digest);
+      metrics.digestItemsProcessed.inc(digest.items.length);
+    }
+    endParse();
+
+    rootSpan.setAttribute("digest.mode", "direct");
+    rootSpan.setAttribute("digest.llm_turns", 1);
+    return digest;
+  }
+
+  /** 从消息中提取文本内容 */
+  private extractContent(message: any): string {
+    if (typeof message.content === "string") return message.content;
+    if (Array.isArray(message.content)) {
+      return message.content
+        .filter((c: any) => c.type === "text")
+        .map((c: any) => c.text)
+        .join("");
+    }
+    return "";
   }
 
   private parseDigestResult(message: any, model: any): DigestResult {

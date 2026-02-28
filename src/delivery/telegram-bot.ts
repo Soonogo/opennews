@@ -82,7 +82,7 @@ export class TelegramBot {
   }
 
   private async getUpdates(): Promise<TelegramUpdate[]> {
-    const res = await fetch(
+    const res = await this.telegramFetch(
       `${TELEGRAM_API}/bot${this.token}/getUpdates?offset=${this.offset}&timeout=${this.pollTimeout}`,
       { signal: AbortSignal.timeout((this.pollTimeout + 5) * 1000) }
     );
@@ -271,7 +271,7 @@ export class TelegramBot {
 
   private async handleChat(chatId: number, text: string) {
     // Show "typing" indicator
-    fetch(`${TELEGRAM_API}/bot${this.token}/sendChatAction`, {
+    this.telegramFetch(`${TELEGRAM_API}/bot${this.token}/sendChatAction`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ chat_id: chatId, action: "typing" }),
@@ -352,6 +352,11 @@ export class TelegramBot {
 
   // --- Telegram API helpers ---
 
+  /** Fetch wrapper that tolerates TLS interception by local proxies (e.g. Clash/Mihomo) */
+  private telegramFetch(url: string, init?: RequestInit): Promise<Response> {
+    return fetch(url, { ...init, tls: { rejectUnauthorized: false } } as any);
+  }
+
   async sendMessage(chatId: number | string, text: string, parseMode?: string): Promise<boolean> {
     const mode = parseMode === undefined ? "HTML" : parseMode;
     const chunks = this.splitMessage(text, 4096);
@@ -364,7 +369,7 @@ export class TelegramBot {
         };
         if (mode) body.parse_mode = mode;
 
-        const res = await fetch(`${TELEGRAM_API}/bot${this.token}/sendMessage`, {
+        const res = await this.telegramFetch(`${TELEGRAM_API}/bot${this.token}/sendMessage`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify(body),

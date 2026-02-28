@@ -8,6 +8,11 @@ import { withSpan } from "../telemetry.ts";
 
 const TELEGRAM_API = "https://api.telegram.org";
 
+/** Fetch wrapper that tolerates TLS interception by local proxies (e.g. Clash/Mihomo) */
+function telegramFetch(url: string, init?: RequestInit): Promise<Response> {
+  return fetch(url, { ...init, tls: { rejectUnauthorized: false } } as any);
+}
+
 /**
  * Telegram 推送 - 发送新闻摘要到 Telegram 频道/群组
  * 需要配置: botToken (从 @BotFather 获取), chatId (目标聊天 ID)
@@ -35,7 +40,7 @@ export async function sendTelegramDigest(
     const message = formatTelegramMessage(digest.items, digest.generatedAt, digest.otherNews);
 
     try {
-      const res = await fetch(
+      const res = await telegramFetch(
         `${TELEGRAM_API}/bot${config.botToken}/sendMessage`,
         {
           method: "POST",
@@ -66,7 +71,7 @@ export async function sendTelegramTestMessage(
   chatId: string
 ): Promise<{ ok: boolean; error?: string }> {
   try {
-    const res = await fetch(`${TELEGRAM_API}/bot${botToken}/sendMessage`, {
+    const res = await telegramFetch(`${TELEGRAM_API}/bot${botToken}/sendMessage`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
